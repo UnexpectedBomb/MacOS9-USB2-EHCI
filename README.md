@@ -36,7 +36,9 @@ This was the most consequential update since the project began, solving many of 
 
 ## Downloads: which two files you need
 
-Every machine needs exactly **two files**: a ROM and an extension. Take the pair for your machine.
+Most machines need **two files**: a ROM and an extension. Take the pair for your machine.
+
+The **PowerBook G4 with a CardBus card is the exception, and needs only the extension.** Nothing is written to the PowerBook's ROM, because the card is configured at runtime instead.
 
 | Your machine | ROM (BinHex `.hqx`) | Extension (MacBinary `.bin`) |
 |---|---|---|
@@ -46,6 +48,13 @@ Every machine needs exactly **two files**: a ROM and an extension. Take the pair
 | **Power Mac G3 Blue & White** with a PCI USB 2.0 card (retail 9.2.2) | `USB2_BW_G3_ROM.hqx` | `BW_G3_EHCI_Ext.bin` |
 | **Power Mac G4 AGP ("Sawtooth")** with a PCI USB 2.0 card | `USB2_BW_G3_ROM.hqx` | `BW_G3_EHCI_Ext.bin` |
 | **Power Mac G4 Gigabit Ethernet, Digital Audio, Quicksilver** with a PCI USB 2.0 card (untested, expected to work) | `USB2_BW_G3_ROM.hqx` | `BW_G3_EHCI_Ext.bin` |
+| **PowerBook G4 (Titanium)** with a **NEC-chipset** CardBus USB 2.0 card | *(none needed)* | `CardBus_EHCI_Ext.bin` |
+
+**PowerBook owners: the card's chipset matters, and only NEC is supported.** Mac OS 9's Card Services publishes the two USB 1.1 functions of a NEC card but never publishes its USB 2.0 function, so the extension configures that function itself and hands it to the driver. That work is specific to the NEC controller. Cards built on other chipsets are ignored: the extension checks the vendor before it touches anything, and two non-NEC USB 2.0 CardBus cards were tested to confirm it leaves them alone. Those cards do not work under Mac OS 9 with or without this extension, which is a limitation of Mac OS 9 rather than of the driver.
+
+**Unsupported cards can destabilise Mac OS 9 by themselves, so do not leave one in the slot.** Two of the three cards we tested are not NEC, and both upset Mac OS 9 on their own: one froze the desktop when inserted and froze again at the startup screen when left in at boot, and the other crashed the File Sharing Extension. **Both did this with our extension removed entirely**, so this is Mac OS 9's Card Services rather than anything the driver does. Our extension checks the card's vendor before it touches anything and ignores cards that are not NEC.
+
+**`CardBusCompat.bin` tells you what a card is, but it cannot protect you from inserting one.** Run it and it gives two answers, one for the card and one for the machine, without installing anything and without a restart. It only reads, so it is safe to run. But it can only report on a card the Mac survives long enough to look at: one of our unsupported cards crashed the machine three different ways on insertion and never stayed up long enough to be examined at all. So **insert an unknown card with nothing important open and no unsaved work**, and if the machine is still healthy a few seconds later, run the checker. If it reports MACHINE as anything other than YES, please send us its log: that is the one thing we cannot test ourselves, because we have one PowerBook and there are many.
 
 **Sawtooth owners: yes, that is the B&W pair, and it is the right one.** It is built on the plain retail Mac OS 9.2.2 ROM rather than any machine-specific one, so it is not really a "B&W" pair at all; it travels. A Sawtooth running it was confirmed by aladds on the 68kmla forum, which is a community report rather than one of our own test machines. See [Supported machines](#supported-machines) for the detail.
 
@@ -303,9 +312,13 @@ The shippable pieces are the **driver** (`EHCIUIM` target, injected into a Mac O
 | `MDD_G4_EHCI_Ext.bin` | extension `MDD G4 EHCI` | **8.3** (Get Info / ASP) | `f345db22764507fb3c0e1e607163d2bf` |
 | `USB2_BW_G3_ROM.hqx` | driver **b16rel** (polled mode) on the RETAIL 9.2.2 base | in the driver log banner | `5509afe84cd0b19cdc435624667f4f3c` |
 | `BW_G3_EHCI_Ext.bin` | extension `BW G3 EHCI` | **8.3** (Get Info / ASP) | `ee4863df8510d444f20804b72171d2e6` |
+| `CardBus_EHCI_Ext.bin` | extension `EHCI CardBus`, no ROM | **2.0** (Get Info / ASP) | `f5b4b5118f6fda03efeb9958acd6afe0` |
+| `CardBusCompat.bin` | compatibility checker, no install needed | **1.0** | `74331987a90031582e85e14ece396a5b` |
 | `USB2_MDD_G4_FW800_ROM.hqx` | driver **fw1rel** (polled mode) + the on-board controller enable, on a community FW800 MDD base | in the driver log banner | `afcae96313334fa9bcd2abe9b2d284d0` |
 
 The driver writes `EHCIUIM_init.log` on the boot volume: two lines identifying the build (`=== EHCIUIM BUILD h97rel ===`, or `b16rel` on the B&W, or `fw1rel` on the FW800 MDD) and the logging mode. That is the whole log in a release build; if you file a bug report, include those lines and a description, and a diagnostic build can be provided.
+
+On the **CardBus** build that file holds a single line instead, naming the version and the heartbeat period, for example `=== EHCI CardBus 2.0 up: polled, 2 ms heartbeat ... ===`. One line per startup is the whole of a release build's output. If the file is missing or empty, the driver did not come up, and the extension's own `EHCIInit NM Log` will say how far it got.
 
 ## History
 
