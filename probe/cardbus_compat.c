@@ -51,6 +51,16 @@
  *             publishes its USB 2.0 function, so the extension configures that function itself.
  *             That work is specific to the NEC controller, so the extension checks the vendor before
  *             touching anything and ignores everything else.
+ *             ⚠ "Did Mac OS 9 publish anything" and "is it a USB card" are DIFFERENT QUESTIONS, and
+ *             up to 1.5 the same OHCI-class search answered both. That mislabels every non-USB card:
+ *             a FireWire CardBus card is published perfectly well as class 0c0010, the OHCI search
+ *             would not see it, and the verdict announced "PRESENT but UNPUBLISHED" about a card the
+ *             system had published and bound. From 1.6 every node under the bridge is listed with
+ *             its class code decoded into words, and a published non-USB card is reported as exactly
+ *             that: working, and none of this tool's business.
+ *             ⇒ So this is a usable slot diagnostic for ANY CardBus card, not only ours. The SOCKET
+ *               and MACHINE verdicts never depended on the card type, and the raw sweep identifies
+ *               anything in the slot whether or not Mac OS 9 can see it.
  *
  * ★★ THE CARD TEST USES THE EXTENSION'S GATE: at least two nodes with class-code 0x000c0310 whose
  * vendor-id is 0x1033. A probe that invented friendlier criteria could say COMPATIBLE where the
@@ -201,6 +211,50 @@ static UInt32 cfg_read_any(UInt32 bus, UInt32 dev, UInt32 fn, UInt32 reg)
     return cfg_read(bus, dev, fn, reg);
 }
 
+static void sbcat(char *dst, int cap, int *at, const char *s);   /* defined below */
+
+/* A PCI class code in plain words. This tool is handed to people diagnosing a slot that does
+ * nothing, and "class-code 0x000c0010" does not tell them they are holding a FireWire card. */
+static const char *class_name(UInt32 cc)
+{
+    switch (cc & 0x00FFFFFFUL) {
+    case 0x000c0000UL: return "FireWire (1394, not OHCI)";
+    case 0x000c0010UL: return "FireWire (1394 OHCI)";
+    case 0x000c0300UL: return "USB 1.1 (UHCI)  <-- Mac OS 9 has NO driver for this";
+    case 0x000c0310UL: return "USB 1.1 (OHCI)";
+    case 0x000c0320UL: return "USB 2.0 (EHCI)";
+    case 0x000c0330UL: return "USB 3.0 (xHCI)";
+    case 0x00060700UL: return "CardBus bridge";
+    case 0x00020000UL: return "Ethernet";
+    case 0x00010000UL: return "SCSI";
+    case 0x00010100UL: return "IDE / ATA";
+    case 0x00018000UL: return "mass storage (other)";
+    case 0x00070000UL: return "serial";
+    case 0x00070300UL: return "modem";
+    case 0x00040100UL: return "audio";
+    default: break;
+    }
+    switch ((cc >> 16) & 0xFFUL) {
+    case 0x01: return "mass storage";
+    case 0x02: return "network";
+    case 0x03: return "display";
+    case 0x04: return "multimedia";
+    case 0x06: return "bridge";
+    case 0x07: return "communications";
+    case 0x0c: return "serial bus";
+    case 0x0d: return "wireless";
+    default: return "unrecognised class";
+    }
+}
+static void say_class(const char *label, UInt32 cc)
+{
+    char line[200]; int at = 0;
+    sayx(label, cc);
+    sbcat(line, sizeof(line), &at, "      = ");
+    sbcat(line, sizeof(line), &at, class_name(cc));
+    say(line);
+}
+
 /* ---------------- Name Registry helpers ---------------- */
 static int prop_u32(RegEntryID *n, const char *p, UInt32 *out)
 {
@@ -331,20 +385,20 @@ int main(void)
 {
     RegEntryIter it; RegEntryID node, bridge; Boolean done = false;
     UInt32 want, v, i;
-    int  haveBridge = 0, nNec = 0, nFuncs = 0, oracleOK = 0, oracleTried = 0;
+    int  haveBridge = 0, nNec = 0, nFuncs = 0, nPublished = 0, oracleOK = 0, oracleTried = 0;
     UInt32 cardBus = 0, cardDev = 0, necEhciFn = 0xFFFFFFFFUL;
     int  machineOK = 0, cardOK = 0, driverBound = 0, oracleOnBridge = 0, usedCanonical = 0;
     UInt32 secBus = 0, nRaw = 0, nRawNec = 0;
     int  haveSecBus = 0;
 
-    printf("CardBusCompat 1.5 - USB 2.0 CardBus compatibility check.\n");
+    printf("CardBusCompat 1.6 - USB 2.0 CardBus compatibility check.\n");
     printf("Read-only. It does not need the extension installed.\n\n");
     slog_open();
     if (!gLog) {
         printf("COULD NOT CREATE A LOG (err %d).\n", (int)gLogErr);
         printf("Everything below is on screen only. Press any key.\n");
     }
-    say("=== CardBusCompat 1.5 ===");
+    say("=== CardBusCompat 1.6 ===");
     say("Read-only: writes only the config-address selector, which is how any config read is addressed.");
     say("");
 
@@ -404,6 +458,34 @@ int main(void)
      * "the card". It reached the right verdict only because those are not NEC; on a machine whose
      * built-in USB happened to be NEC it would have claimed a compatible card was inserted when the slot
      * was empty. A scan that answers "what is in the slot" must look IN THE SLOT. */
+    /* ⚠⚠ EVERYTHING PUBLISHED, NOT JUST USB, ADDED 1.6. The scan below this one looks for OHCI class
+     * because that is the extension's own gate, and up to 1.5 it was ALSO how "did Mac OS 9 publish
+     * anything" was answered. Those are different questions, and conflating them mislabels every
+     * non-USB card: a FireWire CardBus card is published perfectly well as class 0c0010, the OHCI
+     * search would not see it, and the verdict would announce "PRESENT but UNPUBLISHED" about a card
+     * the system had in fact published and bound. Anyone testing a FireWire, Ethernet or SCSI card
+     * would have been told something false about their machine. */
+    if (haveBridge && RegistryEntryIterateCreate(&it) == noErr && RegistryEntryIDInit(&node) == noErr) {
+        done = false;
+        (void)RegistryEntryIterateSet(&it, &bridge);
+        if (RegistryEntryIterate(&it, kRegIterDescendants, &node, &done) == noErr) {
+            while (!done) {
+                UInt32 cc = 0, vid = 0, did = 0;
+                nPublished++;
+                say_prop_str(&node, "name");
+                if (prop_u32(&node, "vendor-id", &vid))  sayx("      vendor-id", vid);
+                if (prop_u32(&node, "device-id", &did))  sayx("      device-id", did);
+                if (prop_u32(&node, "class-code", &cc))  say_class("      class-code", cc);
+                if (RegistryEntryIDInit(&node) != noErr) break;
+                /* ⚠ kRegIterContinue, not kRegIterDescendants again, or this returns zero nodes */
+                if (RegistryEntryIterate(&it, kRegIterContinue, &node, &done) != noErr) break;
+            }
+        }
+        (void)RegistryEntryIterateDispose(&it);
+    }
+    if (!nPublished) say("  Mac OS 9 published NOTHING under the bridge.");
+    else sayx("  nodes Mac OS 9 published under the bridge", (UInt32)nPublished);
+
     if (haveBridge && RegistryEntryIterateCreate(&it) == noErr && RegistryEntryIDInit(&node) == noErr) {
         want = OHCI_CLASS;
         done = false;
@@ -436,8 +518,13 @@ int main(void)
         }
         (void)RegistryEntryIterateDispose(&it);
     }
-    if (!nFuncs) say("  No USB 1.1 function published UNDER THE BRIDGE. Either no card is inserted, or");
-    if (!nFuncs) say("  Mac OS 9 does not recognise it (some cards are invisible to Mac OS 9 entirely).");
+    if (!nFuncs && !nPublished) {
+        say("  No USB 1.1 function published UNDER THE BRIDGE. Either no card is inserted, or");
+        say("  Mac OS 9 does not recognise it (some cards are invisible to Mac OS 9 entirely).");
+    } else if (!nFuncs) {
+        say("  Mac OS 9 published something here, but none of it is a USB 1.1 function, so this is");
+        say("  not a card this extension has any business touching. That is not a fault.");
+    }
     sayx("  USB 1.1 functions published in total", (UInt32)nFuncs);
     sayx("  of those, NEC (vendor 0x1033)", (UInt32)nNec);
     cardOK = (nNec >= 2);
@@ -608,7 +695,7 @@ int main(void)
                         sayx("  device", d);
                         sayx("    function", f);
                         sayx("    vendor/device", id);
-                        sayx("    class-code", cfg_read(secBus, d, f, 0x08) >> 8);
+                        say_class("    class-code", cfg_read(secBus, d, f, 0x08) >> 8);
                         if ((id & 0xFFFFUL) == NEC_VENDOR) nRawNec++;
                     }
                 }
@@ -686,6 +773,14 @@ int main(void)
      * slot empty on our own machine. The raw sweep separates the two, and they are different
      * findings: one is an empty slot, the other is a card the system cannot see. */
     else if (nRawNec >= 2)                        say("CARD:     NEC chipset present, but Mac OS 9 published nothing for it (raw sweep only).");
+    /* ⚠ published-but-not-USB must be reported as WORKING, not as unpublished. A FireWire card is
+     * the ordinary case and there is nothing wrong with it; this tool simply is not about it. */
+    else if (nPublished) {
+        say("CARD:     NOT A USB CARD - Mac OS 9 published it and this extension is not for it.");
+        say("          The class codes listed above say what it is. If Mac OS 9 published it, the");
+        say("          slot and the machine are working; whether the card itself works is a");
+        say("          question for whichever driver owns that class, not for this tool.");
+    }
     else if (nRaw)                                say("CARD:     PRESENT but UNPUBLISHED - a card answered the raw sweep and Mac OS 9 published nothing for it.");
     else if (haveSecBus && machineOK)             say("CARD:     NONE - nothing answered a raw sweep of the slot's bus, so it is genuinely empty.");
     else                                          say("CARD:     NONE PUBLISHED - Mac OS 9 published no card. The slot could not be swept to confirm.");
