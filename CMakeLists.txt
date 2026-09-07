@@ -94,3 +94,14 @@ target_link_libraries(EHCIActivate
     NameRegistryLib PCILib DriverServicesLib DriverLoaderLib InterfaceLib
     ${CMAKE_CURRENT_SOURCE_DIR}/usl_import/libUSBServicesLibFull.a
     ${CMAKE_CURRENT_SOURCE_DIR}/usl_import/libUSBFamilyExpertFull.a)
+
+# ---- CardBusCompat: THE SHIPPED COMPATIBILITY CHECKER. Three verdicts, SOCKET / MACHINE / CARD,
+#      because there are three independent ways to be incompatible and a user told only "no" cannot
+#      tell which one they hit, or whether a different card would help. It installs nothing, needs no
+#      restart, and the only register it writes is the bus's own config-ADDRESS selector, which is how
+#      every config-space READ is addressed including the Expansion Manager's. Safe to run anywhere.
+#      ⚠ It reads a card through raw config cycles rather than through what Mac OS 9 published, which
+#      is the only way to identify a card on a machine whose PC Card stack never loaded. ----
+add_application(CardBusCompat probe/cardbus_compat.c CONSOLE)
+target_include_directories(CardBusCompat PRIVATE src)
+target_link_libraries(CardBusCompat NameRegistryLib PCILib DriverServicesLib InterfaceLib)
