@@ -236,7 +236,8 @@ static UInt32 cfg_read_any(UInt32 bus, UInt32 dev, UInt32 fn, UInt32 reg)
     return cfg_read(bus, dev, fn, reg);
 }
 
-static void sbcat(char *dst, int cap, int *at, const char *s);   /* defined below */
+static void sbcat(char *dst, int cap, int *at, const char *s);      /* defined below */
+static void say_prop_str(RegEntryID *n, const char *p);             /* defined below */
 
 /* A PCI class code in plain words. This tool is handed to people diagnosing a slot that does
  * nothing, and "class-code 0x000c0010" does not tell them they are holding a FireWire card. */
@@ -278,6 +279,46 @@ static void say_class(const char *label, UInt32 cc)
     sbcat(line, sizeof(line), &at, "      = ");
     sbcat(line, sizeof(line), &at, class_name(cc));
     say(line);
+}
+
+/* ★ WHICH MAC, AND WHICH ROM, added 1.9. Neither is guessable and both matter for building a fix.
+ * A ROM patch has to be applied to the ROM the user is actually running, and the community ROMs
+ * that boot Mac OS 9 on unsupported machines are not the ones whose parcel tables we have dumped,
+ * so "the parcel table contains only two CardBus IDs" is verified for Apple's ROMs and assumed for
+ * anyone else's. Neither fact needs asking for: the ROM stamps its own version into the device tree
+ * (a parcel matching the node named "macos" creates MacOSROMFile-version, which read 10.2f1, 9.6f1
+ * and 8.7f0 in the three ROMs dumped here), and the root node carries the machine's model. */
+static void say_machine(void)
+{
+    RegEntryID root, n;
+    RegEntryIter it;
+    Boolean done = false;
+    int gotRom = 0;
+
+    say("--- IDENTITY: which Mac, and which Mac OS ROM ---");
+    if (RegistryCStrEntryLookup(0, "Devices:device-tree", &root) == noErr) {
+        say_prop_str(&root, "model");
+        say_prop_str(&root, "compatible");
+    } else {
+        say("  model = (the device-tree root could not be opened)");
+    }
+    /* the ROM's own version stamp: try the node by name first, then search by the property */
+    if (RegistryCStrEntryLookup(0, "Devices:device-tree:macos", &n) == noErr) {
+        say_prop_str(&n, "MacOSROMFile-version");
+        gotRom = 1;
+    }
+    if (!gotRom && RegistryEntryIterateCreate(&it) == noErr && RegistryEntryIDInit(&n) == noErr) {
+        /* a NULL value matches on the property's EXISTENCE, which is what we want: we do not know
+         * the version, that is the entire point of reading it */
+        if (RegistryEntrySearch(&it, kRegIterDescendants, &n, &done,
+                                "MacOSROMFile-version", 0, 0) == noErr && !done) {
+            say_prop_str(&n, "MacOSROMFile-version");
+            gotRom = 1;
+        }
+        (void)RegistryEntryIterateDispose(&it);
+    }
+    if (!gotRom) say("  MacOSROMFile-version = (not found; this ROM does not stamp one)");
+    say("");
 }
 
 static void say_flag(const char *label, int yes)
@@ -525,18 +566,19 @@ int main(void)
     int  haveBrBdf = 0;
     int  haveSecBus = 0;
 
-    printf("CardBusCompat 1.8 - USB 2.0 CardBus compatibility check.\n");
+    printf("CardBusCompat 1.9 - USB 2.0 CardBus compatibility check.\n");
     printf("Read-only. It does not need the extension installed.\n\n");
     slog_open();
     if (!gLog) {
         printf("COULD NOT CREATE A LOG (err %d).\n", (int)gLogErr);
         printf("Everything below is on screen only. Press any key.\n");
     }
-    say("=== CardBusCompat 1.8 ===");
+    say("=== CardBusCompat 1.9 ===");
     say("Read-only: writes only the config-address selector, which is how any config read is addressed.");
     say("");
 
     /* ---------------- 1. Is there a CardBus slot at all? ---------------- */
+    say_machine();
     say("--- MACHINE: is there a CardBus bridge? ---");
     if (RegistryEntryIterateCreate(&it) == noErr && RegistryEntryIDInit(&node) == noErr) {
         want = BRIDGE_CLASS;
