@@ -40,7 +40,21 @@
  *             ⚠ THIS IS THE QUESTION WE CANNOT ANSWER FOR ANY MACHINE WE DO NOT OWN, which is the
  *             entire reason this probe exists as a shipped tool rather than a private one.
  *
- *   SLOT      A raw sweep of the bridge's secondary bus, reported whenever a base works.
+ *   BRIDGE    From 1.7, the bridge's OWN config space: command register, socket BAR, bus numbers,
+ *             memory and I/O windows. The first ac56 machine in the field reported bus-range as
+ *             ABSENT where the TiBook reports 1..5, and that has two causes with opposite
+ *             consequences. Either Open Firmware never configured the bridge, so anything bypassing
+ *             Card Services must assign bus numbers and windows itself, or bus-range is created by
+ *             the socket driver and its absence is merely a symptom of the driver never binding.
+ *             The Name Registry cannot separate those; config space can, because a bridge Open
+ *             Firmware programmed carries the numbers whatever the registry says.
+ *             It also supplies the secondary bus number for the sweep when the registry has none,
+ *             which is what let the slot go unswept on that machine.
+ *
+ *   SLOT      A raw sweep of the bridge's secondary bus, reported whenever a base works, plus from
+ *             1.7 the socket's own card-detect register, which lives in the bridge hardware rather
+ *             than in Card Services and so answers "is a card physically seated" on a machine whose
+ *             PC Card stack never loaded. ⚠ The detect pins read ZERO when a card is present.
  *             It sees the card itself rather than what Mac OS 9 chose to publish, which is the
  *             only way to answer "is a card present" on a machine with no Card Services. Added
  *             after the probe called a populated slot empty on our own hardware. It is also what
@@ -177,13 +191,24 @@ static void cfg_select(UInt32 caddr)
         gSelRetries++;
     }
 }
+/* ⚠⚠ THE DATA WINDOW IS 8 BYTES WIDE: index it by (reg & 7), NEVER by (reg & 3) and never always
+ * +0. Wrong here from 1.0 until 1.8, and invisible for seven versions because the probe only ever
+ * read registers 0x00 and 0x08, where the two masks agree. 1.7 was the first version to read the
+ * command register and the bridge windows, and every register with bit 2 set came back as the
+ * SELECTOR VALUE rather than data: 0x04 read 0x04000004, 0x1c read 0x0400001c, 0x3c read
+ * 0x0400003c, each exactly the caddr just written. The decoded output was then nonsense, and it
+ * confidently reported "memory decode: no, bus master: YES" from a register it had never read.
+ * ⇒ resident/bootmain.c has always been right, and says so in its own comment: "Rule 1: CONFIG_DATA
+ *   is an 8-BYTE WINDOW; read at +(reg & 7), never always +0." The SHIPPING DRIVER IS NOT AFFECTED.
+ *   This was the probe drifting from the code it claims to imitate, which is the one thing a probe
+ *   must never do, and it went unnoticed because the oracle only ever exercised register 0. */
 static UInt32 cfg_read(UInt32 bus, UInt32 dev, UInt32 fn, UInt32 reg)
 {
     UInt32 caddr = ((bus & 0xFFUL) << 16) | ((dev & 0x1FUL) << 11) |
                    ((fn & 0x7UL) << 8) | (reg & 0xFCUL) | 1UL;
     UInt32 v;
     cfg_select(caddr);
-    v = *(volatile UInt32 *)(gCfgData + (reg & 3));
+    v = *(volatile UInt32 *)(gCfgData + (reg & 7));
     __asm__ __volatile__("sync" : : : "memory");
     return bswap32(v);
 }
@@ -200,7 +225,7 @@ static UInt32 cfg_read0(UInt32 dev, UInt32 fn, UInt32 reg)
     UInt32 caddr = (1UL << (dev & 0x1FUL)) | ((fn & 0x7UL) << 8) | (reg & 0xFCUL);
     UInt32 v;
     cfg_select(caddr);
-    v = *(volatile UInt32 *)(gCfgData + (reg & 3));
+    v = *(volatile UInt32 *)(gCfgData + (reg & 7));
     __asm__ __volatile__("sync" : : : "memory");
     return bswap32(v);
 }
@@ -253,6 +278,113 @@ static void say_class(const char *label, UInt32 cc)
     sbcat(line, sizeof(line), &at, "      = ");
     sbcat(line, sizeof(line), &at, class_name(cc));
     say(line);
+}
+
+static void say_flag(const char *label, int yes)
+{
+    char line[200]; int at = 0;
+    sbcat(line, sizeof(line), &at, label);
+    sbcat(line, sizeof(line), &at, yes ? " YES" : " no");
+    say(line);
+}
+
+/* ★★ THE BRIDGE'S OWN CONFIG SPACE, added 1.7, and one field is the reason.
+ * vectrex's ac56 machine reports bus-range = ABSENT where the TiBook reports 1..5, and that has two
+ * possible causes with opposite consequences: either Open Firmware never set this bridge up, in
+ * which case anything bypassing Card Services must do the whole bring-up itself, or the property is
+ * CREATED by the socket driver, in which case its absence is merely a symptom of the driver never
+ * binding and restoring the driver restores it too. The Name Registry cannot tell those apart. The
+ * hardware can: if Open Firmware programmed the bridge, the numbers are in config space whatever
+ * the registry says.
+ * ⚠ Reads only, through the path the oracle has just proved on this exact machine. */
+static UInt32 dump_bridge_config(UInt32 bus, UInt32 dev, UInt32 *cmdOut, UInt32 *bar0Out)
+{
+    UInt32 r04, r10, r18, r1c, r20, r24, r28, r2c, r30, r34, r38, r3c, sec;
+    say("");
+    say("--- BRIDGE: its own PCI configuration ---");
+    r04 = cfg_read_any(bus, dev, 0, 0x04);
+    r10 = cfg_read_any(bus, dev, 0, 0x10);
+    r18 = cfg_read_any(bus, dev, 0, 0x18);
+    r1c = cfg_read_any(bus, dev, 0, 0x1C);
+    r20 = cfg_read_any(bus, dev, 0, 0x20);
+    r24 = cfg_read_any(bus, dev, 0, 0x24);
+    r28 = cfg_read_any(bus, dev, 0, 0x28);
+    r2c = cfg_read_any(bus, dev, 0, 0x2C);
+    r30 = cfg_read_any(bus, dev, 0, 0x30);
+    r34 = cfg_read_any(bus, dev, 0, 0x34);
+    r38 = cfg_read_any(bus, dev, 0, 0x38);
+    r3c = cfg_read_any(bus, dev, 0, 0x3C);
+    sayx("  0x04 command/status", r04);
+    say_flag("    memory decode enabled:", (r04 & 0x0002UL) != 0);
+    say_flag("    I/O decode enabled:", (r04 & 0x0001UL) != 0);
+    say_flag("    bus master enabled:", (r04 & 0x0004UL) != 0);
+    sayx("  0x10 socket register base (BAR0)", r10 & 0xFFFFFFF0UL);
+    sayx("  0x18 bus numbers and CardBus latency", r18);
+    sec = (r18 >> 8) & 0xFFUL;
+    sayx("    primary bus", r18 & 0xFFUL);
+    sayx("    SECONDARY (CardBus) bus", sec);
+    sayx("    subordinate bus", (r18 >> 16) & 0xFFUL);
+    sayx("  0x1c memory window 0 base", r1c);
+    sayx("  0x20 memory window 0 limit", r20);
+    sayx("  0x24 memory window 1 base", r24);
+    sayx("  0x28 memory window 1 limit", r28);
+    sayx("  0x2c I/O window 0 base", r2c);
+    sayx("  0x30 I/O window 0 limit", r30);
+    sayx("  0x34 I/O window 1 base", r34);
+    sayx("  0x38 I/O window 1 limit", r38);
+    sayx("  0x3c int line / int pin / bridge control", r3c);
+    /* the verdict this whole section exists for */
+    if (sec == 0 && r1c == 0 && r24 == 0) {
+        say("  => UNPROGRAMMED. No secondary bus number and no memory window, so nothing has set");
+        say("     this bridge up. Anything driving the slot must assign bus numbers and windows");
+        say("     itself, not merely inherit them.");
+    } else if (sec != 0) {
+        say("  => PROGRAMMED. The bridge has a secondary bus number, so firmware or software has");
+        say("     already configured it and a driver could inherit that work.");
+    } else {
+        say("  => PARTIAL. A window is set but no secondary bus number. Report this one; it is");
+        say("     neither of the two cases expected.");
+    }
+    if (cmdOut)  *cmdOut  = r04;
+    if (bar0Out) *bar0Out = r10 & 0xFFFFFFF0UL;
+    return sec;
+}
+
+/* ★ THE SOCKET'S OWN STATE. Card detect lives in the bridge hardware, not in Card Services, so this
+ * answers "is a card physically in the slot" on a machine whose PC Card stack never loaded. The
+ * card-detect pins read ZERO when a card is seated, which is worth stating because it inverts. */
+static void dump_socket_state(UInt32 aaplAddr, UInt32 bar0, UInt32 cmd)
+{
+    UInt32 page = aaplAddr & 0xFFFFF000UL, st;
+    volatile UInt32 *p;
+    say("");
+    say("--- SLOT: the socket's own card-detect register ---");
+    /* ⚠ THREE GUARDS BEFORE DEREFERENCING ANYTHING. This is the only memory read in the whole tool
+     * that is not a config cycle, it runs on hardware we do not own, and an unmapped address is a
+     * bus error rather than a wrong answer. So: decode must be on, Mac OS 9 must have published an
+     * address for the node, and that address must agree with the BAR the hardware reports. */
+    if (!(cmd & 0x0002UL)) { say("  Skipped: the bridge's memory decode is OFF, so it would not answer."); return; }
+    if (!aaplAddr)         { say("  Skipped: no AAPL,address, so Mac OS 9 has mapped nothing here."); return; }
+    if (!bar0)             { say("  Skipped: BAR0 is unassigned, so there is no register block."); return; }
+    if (page != (bar0 & 0xFFFFF000UL)) {
+        say("  Skipped: AAPL,address and BAR0 disagree, so nothing here is safe to dereference.");
+        sayx("    AAPL,address page", page);
+        sayx("    BAR0 page", bar0 & 0xFFFFF000UL);
+        return;
+    }
+    p = (volatile UInt32 *)(page + 0x08);
+    __asm__ __volatile__("lwbrx %0,0,%1" : "=r"(st) : "r"(p) : "memory");
+    __asm__ __volatile__("sync" : : : "memory");
+    sayx("  socket present state (0x08)", st);
+    if (st == 0xFFFFFFFFUL) { say("  All ones: the register block is not answering."); return; }
+    say_flag("    a card is SEATED (detect pins both low):", (st & 0x00000006UL) == 0);
+    say_flag("    it is a CardBus card:", (st & 0x00000020UL) != 0);
+    say_flag("    it is a 16-bit PC Card:", (st & 0x00000010UL) != 0);
+    say_flag("    the socket reports 'not a card':", (st & 0x00000080UL) != 0);
+    say_flag("    card wants 3.3V:", (st & 0x00000800UL) != 0);
+    say_flag("    card wants 5V:", (st & 0x00000400UL) != 0);
+    say_flag("    socket can supply 3.3V:", (st & 0x20000000UL) != 0);
+    say_flag("    socket can supply 5V:", (st & 0x10000000UL) != 0);
 }
 
 /* ---------------- Name Registry helpers ---------------- */
@@ -389,16 +521,18 @@ int main(void)
     UInt32 cardBus = 0, cardDev = 0, necEhciFn = 0xFFFFFFFFUL;
     int  machineOK = 0, cardOK = 0, driverBound = 0, oracleOnBridge = 0, usedCanonical = 0;
     UInt32 secBus = 0, nRaw = 0, nRawNec = 0;
+    UInt32 brBus = 0, brDev = 0, brAAPL = 0;
+    int  haveBrBdf = 0;
     int  haveSecBus = 0;
 
-    printf("CardBusCompat 1.6 - USB 2.0 CardBus compatibility check.\n");
+    printf("CardBusCompat 1.8 - USB 2.0 CardBus compatibility check.\n");
     printf("Read-only. It does not need the extension installed.\n\n");
     slog_open();
     if (!gLog) {
         printf("COULD NOT CREATE A LOG (err %d).\n", (int)gLogErr);
         printf("Everything below is on screen only. Press any key.\n");
     }
-    say("=== CardBusCompat 1.6 ===");
+    say("=== CardBusCompat 1.8 ===");
     say("Read-only: writes only the config-address selector, which is how any config read is addressed.");
     say("");
 
@@ -427,7 +561,8 @@ int main(void)
             say_prop_str(&node, "device_type");
             say_prop_str(&node, "compatible");
             say_prop_str(&node, "model");
-            if (prop_u32(&node, "AAPL,address", &v)) sayx("  bridge AAPL,address", v);
+            if (prop_u32(&node, "AAPL,address", &v)) { brAAPL = v; sayx("  bridge AAPL,address", v); }
+            haveBrBdf = reg_bdf(&node, &brBus, &brDev);
             {
                 UInt32 br[8]; RegPropertyValueSize bs = sizeof(br);
                 if (RegistryPropertyGet(&node, "bus-range", br, &bs) == noErr && bs >= 8) {
@@ -681,6 +816,18 @@ int main(void)
              * we are asking him for.
              * Devices 0..7 only: a CardBus card is device 0 on its secondary bus, and a few spare
              * device numbers cost nothing while a full 0..31 sweep is noise. */
+            /* ★ 1.7: the bridge's own state, and a secondary bus number when the registry has none */
+            if (oracleOK && haveBrBdf) {
+                UInt32 cmd = 0, bar0 = 0;
+                UInt32 secCfg = dump_bridge_config(brBus, brDev, &cmd, &bar0);
+                dump_socket_state(brAAPL, bar0, cmd);
+                if (!haveSecBus && secCfg) {
+                    secBus = secCfg; haveSecBus = 1;
+                    say("");
+                    say("  The registry had no bus-range, so the sweep below uses the secondary bus");
+                    say("  number read from the bridge's own config space instead.");
+                }
+            }
             if (oracleOK && haveSecBus) {
                 UInt32 d, f;
                 say("");

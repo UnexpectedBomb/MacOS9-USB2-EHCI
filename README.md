@@ -321,7 +321,7 @@ The shippable pieces are the **driver** (`EHCIUIM` target, injected into a Mac O
 | `USB2_BW_G3_ROM.hqx` | driver **b16rel** (polled mode) on the RETAIL 9.2.2 base | in the driver log banner | `5509afe84cd0b19cdc435624667f4f3c` |
 | `BW_G3_EHCI_Ext.bin` | extension `BW G3 EHCI` | **8.3** (Get Info / ASP) | `ee4863df8510d444f20804b72171d2e6` |
 | `CardBus_EHCI_Ext.bin` | extension `EHCI CardBus`, no ROM | **2.0** (Get Info / ASP) | `f5b4b5118f6fda03efeb9958acd6afe0` |
-| `CardBusCompat.bin` | compatibility checker, no install needed | **1.6** | `d0d8d5d479c91dcba0d8857539d1c9e9` |
+| `CardBusCompat.bin` | compatibility checker, no install needed | **1.8** | `a2a67a137e25021767404246a6a786d2` |
 | `USB2_MDD_G4_FW800_ROM.hqx` | driver **fw1rel** (polled mode) + the on-board controller enable, on a community FW800 MDD base | in the driver log banner | `afcae96313334fa9bcd2abe9b2d284d0` |
 
 The driver writes `EHCIUIM_init.log` on the boot volume: two lines identifying the build (`=== EHCIUIM BUILD h97rel ===`, or `b16rel` on the B&W, or `fw1rel` on the FW800 MDD) and the logging mode. That is the whole log in a release build; if you file a bug report, include those lines and a description, and a diagnostic build can be provided.
