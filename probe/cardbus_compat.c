@@ -391,6 +391,55 @@ static UInt32 dump_bridge_config(UInt32 bus, UInt32 dev, UInt32 *cmdOut, UInt32 
     return sec;
 }
 
+/* ★★ 2.0: THE TEXAS INSTRUMENTS VENDOR REGISTERS, 0x80..0x9F.
+ *
+ * WHY THIS EXISTS. Restoring CardBus on an unlisted controller means letting Apple's ti1210 socket
+ * driver bind to silicon it was never told about. The driver is a generic Yenta driver, so the
+ * standard header at 0x00..0x3F is the same on every part; what differs between TI generations is
+ * exactly this vendor block. MFUNC pin routing at 0x8C is the specific worry: those pins are
+ * multiplexed, and if firmware leaves them routed the way Mac OS X expects while a driver that
+ * never writes 0x8C binds on top, the socket can be perfectly configured and still never raise an
+ * interrupt.
+ *
+ * ⚠ THE BIT MEANINGS ARE DELIBERATELY NOT DECODED. Guessing at a TI bit layout and printing the
+ * guess as a finding is exactly the failure this project has paid for before. What the log needs to
+ * support is a COMPARISON: the same eight registers from a machine where CardBus works and from one
+ * where it does not. A register that differs is a candidate whether or not anyone can name its bits,
+ * and a register that matches removes itself from the investigation. That needs no decode at all.
+ *
+ * The one thing that IS decoded is the 0x90 dword's byte split, because those four are separate
+ * named registers rather than one value, and reading them as a dword would hide that. */
+static void dump_ti_regs(UInt32 bus, UInt32 dev)
+{
+    UInt32 r80, r84, r88, r8c, r90, r94, r98, r9c;
+    say("");
+    say("--- BRIDGE: Texas Instruments vendor registers 0x80..0x9F ---");
+    say("  Raw, undecoded, on purpose. Their value is in comparing a working machine against a");
+    say("  dead one; MFUNC routing at 0x8c decides whether the socket's interrupt reaches PCI.");
+    r80 = cfg_read_any(bus, dev, 0, 0x80);
+    r84 = cfg_read_any(bus, dev, 0, 0x84);
+    r88 = cfg_read_any(bus, dev, 0, 0x88);
+    r8c = cfg_read_any(bus, dev, 0, 0x8C);
+    r90 = cfg_read_any(bus, dev, 0, 0x90);
+    r94 = cfg_read_any(bus, dev, 0, 0x94);
+    r98 = cfg_read_any(bus, dev, 0, 0x98);
+    r9c = cfg_read_any(bus, dev, 0, 0x9C);
+    sayx("  0x80 system control", r80);
+    sayx("  0x84", r84);
+    sayx("  0x88", r88);
+    sayx("  0x8c MFUNC routing", r8c);
+    sayx("  0x90 retry / card ctl / device ctl / diagnostic", r90);
+    sayx("    0x90 retry status", r90 & 0xFFUL);
+    sayx("    0x91 card control", (r90 >> 8) & 0xFFUL);
+    sayx("    0x92 device control", (r90 >> 16) & 0xFFUL);
+    sayx("    0x93 diagnostic", (r90 >> 24) & 0xFFUL);
+    sayx("  0x94 socket DMA 0", r94);
+    sayx("  0x98 socket DMA 1", r98);
+    sayx("  0x9c", r9c);
+    if (r80 == 0xFFFFFFFFUL && r8c == 0xFFFFFFFFUL)
+        say("  => ALL ONES. This part does not implement the TI vendor block, or it is not answering.");
+}
+
 /* ★ THE SOCKET'S OWN STATE. Card detect lives in the bridge hardware, not in Card Services, so this
  * answers "is a card physically in the slot" on a machine whose PC Card stack never loaded. The
  * card-detect pins read ZERO when a card is seated, which is worth stating because it inverts. */
@@ -505,6 +554,100 @@ static int prop_reg0(RegEntryID *n, UInt32 *out)
     if (RegistryPropertyGet(n, "reg", rb, &rs) != noErr || rs < 4) return 0;
     *out = rb[0]; return 1;
 }
+
+/* ★ 2.0: print an INTEGER-ARRAY property. say_prop_str would mangle these: they are cells, not
+ * text, and a zero cell would look like a string terminator and silently truncate the output. */
+/* ⚠ THE SIZE IS ASKED FOR FIRST, AND THAT IS NOT TIDINESS. RegistryPropertyGet FAILS, rather than
+ * truncating, when the caller's buffer is too small. Calling it with a fixed buffer and treating any
+ * error as "absent" would report a property that EXISTS as missing the moment it grew past the
+ * buffer -- and assigned-addresses is five cells per BAR, so it is the likeliest one to overflow and
+ * the one whose absence would be read as a finding. That is the same false-negative shape that cost
+ * this probe four revisions between 1.0 and 1.4; the fix is to distinguish the three outcomes. */
+static void say_prop_cells(RegEntryID *n, const char *p)
+{
+    enum { MAXCELL = 32 };
+    UInt32 cell[MAXCELL];
+    RegPropertyValueSize have = 0, sz;
+    char line[480];
+    int at = 0, i, ncell, total;
+    sbcat(line, sizeof(line), &at, "  ");
+    sbcat(line, sizeof(line), &at, p);
+    sbcat(line, sizeof(line), &at, " =");
+
+    if (RegistryPropertyGetSize(n, (char *)p, &have) != noErr) {
+        sbcat(line, sizeof(line), &at, " (ABSENT)"); say(line); return;
+    }
+    if (have == 0) { sbcat(line, sizeof(line), &at, " (EMPTY)"); say(line); return; }
+
+    total = (int)(have / 4);
+    sz = have;
+    if (sz > (RegPropertyValueSize)sizeof(cell)) sz = (RegPropertyValueSize)sizeof(cell);
+    if (RegistryPropertyGet(n, (char *)p, cell, &sz) != noErr) {
+        /* present, size known, but the read still failed: say so rather than calling it absent */
+        sbcat(line, sizeof(line), &at, " (PRESENT but unreadable, ");
+        { char d[24]; int k = 0; unsigned long b = (unsigned long)have;
+          char t[12]; int m = 0;
+          if (!b) t[m++] = '0';
+          while (b) { t[m++] = (char)('0' + (b % 10)); b /= 10; }
+          while (m) d[k++] = t[--m];
+          d[k] = 0; sbcat(line, sizeof(line), &at, d); }
+        sbcat(line, sizeof(line), &at, " bytes)");
+        say(line); return;
+    }
+    ncell = (int)(sz / 4);
+    if (ncell > MAXCELL) ncell = MAXCELL;
+    for (i = 0; i < ncell; i++) {
+        char hex[16]; int k = 0, s;
+        hex[k++] = ' '; hex[k++] = '0'; hex[k++] = 'x';
+        for (s = 28; s >= 0; s -= 4) hex[k++] = "0123456789abcdef"[(cell[i] >> s) & 0xF];
+        hex[k] = 0;
+        sbcat(line, sizeof(line), &at, hex);
+    }
+    if (total > ncell) sbcat(line, sizeof(line), &at, " ...(more cells not shown)");
+    say(line);
+}
+
+/* ★★ 2.0: THE INTERRUPT QUESTION, AND IT IS THE ONE THING THAT COULD MAKE A CORRECT PATCH USELESS.
+ *
+ * Our own CardBus EHCI build is FORCE_POLLED, so it has never cared how interrupts are routed on
+ * any machine. That is why it ported cleanly and it is why this was never measured.
+ *
+ * Apple's ti1210 socket driver is not polled. Its import table carries CreateInterruptSet,
+ * InstallInterruptFunctions, GetInterruptFunctions and DeleteInterruptSet, and it reads a property
+ * called driver-ist off its own node. Card Services learns that a card has been inserted or removed
+ * from the socket's status-change interrupt, so:
+ *
+ *   ⇒ A socket driver that BINDS but never receives an interrupt is a socket that never notices a
+ *     card. Both ROM gates could open, the driver could load, and the slot would still do nothing.
+ *
+ * Nothing has ever looked at whether these properties exist on a machine where the ROM declined the
+ * node. They should be there regardless, because the Name Registry is built from the Open Firmware
+ * device tree before any driver matching happens, but "should" is doing the work in that sentence
+ * and this is free to check. */
+static void dump_interrupt_props(RegEntryID *n)
+{
+    say("");
+    say("--- INTERRUPTS: could a socket driver ever be TOLD about a card? ---");
+    say("  Apple's socket driver installs interrupt functions and reads driver-ist; Card Services");
+    say("  learns about insertion from the socket interrupt. A driver that binds with no usable");
+    say("  interrupt specification is a socket that never notices a card. Our own build is polled");
+    say("  and never needed any of this, which is why it has not been measured before now.");
+    say_prop_cells(n, "driver-ist");
+    say_prop_cells(n, "AAPL,interrupts");
+    say_prop_cells(n, "interrupts");
+    say_prop_cells(n, "interrupt-parent");
+    say_prop_cells(n, "assigned-addresses");
+    say_prop_cells(n, "AAPL,zoomed-video");
+    if (!prop_present(n, "driver-ist") && !prop_present(n, "AAPL,interrupts")
+        && !prop_present(n, "interrupts")) {
+        /* ⚠ ASCII ONLY in anything that reaches the log: OS 9 renders it as Mac Roman, so a UTF-8
+         * character here becomes mojibake in a file a stranger is asked to read and send back. */
+        say("  NOTE: NONE of the three interrupt properties is present on this node. If that also holds");
+        say("    on a machine where CardBus works, it means the socket driver creates them itself");
+        say("    and their absence here is a CONSEQUENCE of the ROM declining the node, not a cause.");
+        say("    Only the paired reading tells these apart, so send this log either way.");
+    }
+}
 /* Run the oracle against ONE candidate config-address base and report everything it saw.
  * ⚠ Only bases derived from a node's own register properties are ever passed here, so the write
  * lands inside a decode window that belongs to the host bridge. The only register written is the
@@ -566,14 +709,14 @@ int main(void)
     int  haveBrBdf = 0;
     int  haveSecBus = 0;
 
-    printf("CardBusCompat 1.9 - USB 2.0 CardBus compatibility check.\n");
+    printf("CardBusCompat 2.0 - USB 2.0 CardBus compatibility check.\n");
     printf("Read-only. It does not need the extension installed.\n\n");
     slog_open();
     if (!gLog) {
         printf("COULD NOT CREATE A LOG (err %d).\n", (int)gLogErr);
         printf("Everything below is on screen only. Press any key.\n");
     }
-    say("=== CardBusCompat 1.9 ===");
+    say("=== CardBusCompat 2.0 ===");
     say("Read-only: writes only the config-address selector, which is how any config read is addressed.");
     say("");
 
@@ -617,6 +760,10 @@ int main(void)
             say(driverBound
                 ? "  driver,AAPL,MacOS,PowerPC = PRESENT (the ROM matched this node and attached a driver)"
                 : "  driver,AAPL,MacOS,PowerPC = ABSENT (the ROM did NOT match this node; no socket driver, no Card Services)");
+            /* ★ 2.0: pure Name Registry, so it runs here rather than beside the config dumps --
+             * it must still report on a machine where the oracle fails and config cycles are
+             * unavailable, because on such a machine it is the only thing that can report at all. */
+            dump_interrupt_props(&node);
         }
         (void)RegistryEntryIterateDispose(&it);
     }
@@ -862,6 +1009,7 @@ int main(void)
             if (oracleOK && haveBrBdf) {
                 UInt32 cmd = 0, bar0 = 0;
                 UInt32 secCfg = dump_bridge_config(brBus, brDev, &cmd, &bar0);
+                dump_ti_regs(brBus, brDev);          /* ★ 2.0 */
                 dump_socket_state(brAAPL, bar0, cmd);
                 if (!haveSecBus && secCfg) {
                     secBus = secCfg; haveSecBus = 1;
