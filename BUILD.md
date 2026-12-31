@@ -27,6 +27,8 @@ the loader app are all PEF/CFM).
 - `patch-pef-main.py`, sets a native driver's PEF `main` to its `DoDriverIO` export.
 - `rom/usb_rom_inject.py`: injects the built `EHCIUIM.pef` into a Mac OS ROM as a
   `driver,AAPL,MacOS,PowerPC` parcel (see "Injecting the driver into the Mac OS ROM" below).
+- `file-exchange-fix/`, a separate extension that has nothing to do with the driver's build. It has its own
+  [BUILD.md](file-exchange-fix/BUILD.md).
 
 ## The staged build (important, the order is not optional)
 

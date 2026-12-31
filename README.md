@@ -2,6 +2,18 @@
 
 **The first USB 2.0 (Hi-Speed) mass-storage driver for classic Mac OS 9.** Mac OS 9 shipped with USB 1.1 only (a 12 Mbit/s ceiling, roughly 1 MB/s in practice). This is a from-scratch EHCI (USB 2.0) stack that mounts USB drives and reads and writes them at up to **~11 MB/s read / ~5 MB/s write** on real hardware, roughly 12 times faster than anything OS 9 could do before. See [Measured performance](#measured-performance) for the full benchmark.
 
+## New: File Exchange Fix, an extra download for FAT32 disks
+
+**Mac OS 9 itself can damage files on a PC-format (FAT32) flash drive or memory card as soon as you plug it in.** You don't have to open or copy anything, and no message appears. A drive of up to 8 GB is affected from about 256 MB in use, and a drive larger than 32 GB from 2 GB in use. The fault is in Apple's File Exchange, which comes with Mac OS 9.2.1 and 9.2.2. It has nothing to do with the USB 2.0 driver.
+
+**File Exchange Fix** is a small extension that repairs it.
+
+- **You need it** if you plug FAT32 disks into a Mac with Mac OS 9.2.1 or 9.2.2, with or without the USB 2.0 driver.
+- **You don't need it** if all your disks are in Mac OS format.
+- The USB 2.0 driver doesn't mount FAT32 disks at all, so these disks are safe in the ports that it runs. They are at risk in the ports that Apple's own drivers run, for example a Power Mac's built-in USB 1.1 ports.
+
+Download [`FileExchangeFix_1.0.bin`](https://github.com/UnexpectedBomb/MacOS9-USB2-EHCI/releases/tag/file-exchange-fix-1.0). [Its own page](file-exchange-fix/README.md) has everything else, including how to check a disk that has been in a Mac with Mac OS 9 before.
+
 ## What's new in this release (2026-08-27)
 
 - ★ **The Power Mac G4 MDD (FireWire 800) now runs USB 2.0 on its own built-in ports. No PCI card.** The FW800 MDD logic board has always carried a NEC USB 2.0 controller. It is the chip the machine's built-in USB ports are wired to, and Apple shipped only its USB 1.1 half: the USB 2.0 half is switched off by the machine's own BootROM at power-on, before any operating system gets a look at it. (The FW400 MDD board leaves that chip's footprint empty, so this is a FireWire 800 machine only.) This release switches it back on from inside the Mac OS ROM and hands the controller to the same driver the other three machines use. There is nothing to configure, no NVRAM edits and no hardware modification, and the driver itself did not need a single line changed. As far as we know this is the first time this controller has been driven under Mac OS 9 at all: the 2003 Orange Micro drivers written for it were Mac OS X only.
@@ -150,7 +162,7 @@ If you run your own benchmark, use a release build (a diagnostic build writes lo
 
 - **Other NewWorld Macs with an EHCI controller** (a PCI card, or on-board USB 2.0 on late OS 9-capable models): the driver should bind, but you must patch your own ROM; see "Install". On a PCI-card machine, `MDD_G4_EHCI_Ext.bin` is the extension to try; it adapts to the hardware at runtime.
 - **OldWorld Macs are out of scope.** A beige G3, 8600 or 9600 has no `Mac OS ROM` file for this to patch (on those machines OS 9's whole USB stack is disk Extensions instead), so the injector will stop with *"no Parcelfile found in the dump"*.
-- A USB 2.0 mass-storage device formatted **HFS, Mac OS Standard or Mac OS Extended** (either an Apple Partition Map with an `Apple_HFS` partition, or a single partitionless HFS volume). *Not FAT.* (Tested with SanDisk and generic flash drives, on volumes up to 62 GB.)
+- A USB 2.0 mass-storage device formatted **HFS, Mac OS Standard or Mac OS Extended** (either an Apple Partition Map with an `Apple_HFS` partition, or a single partitionless HFS volume). *Not FAT.* (For FAT32 disks in the Mac's other ports, see [File Exchange Fix](file-exchange-fix/README.md).) (Tested with SanDisk and generic flash drives, on volumes up to 62 GB.)
 
 *If it works, or doesn't, on your machine / card / drive, please open an issue; that data directly helps.*
 
@@ -325,6 +337,7 @@ The shippable pieces are the **driver** (`EHCIUIM` target, injected into a Mac O
 | `CardBus_EHCI_Ext.bin` | extension `EHCI CardBus`, no ROM | **2.0** (Get Info / ASP) | `f5b4b5118f6fda03efeb9958acd6afe0` |
 | `CardBusCompat.bin` | compatibility checker, no install needed | **2.0** | `bd3f8d77fca2b6a456b9f575ff08ac3b` |
 | `USB2_MDD_G4_FW800_ROM.hqx` | driver **fw1rel** (polled mode) + the on-board controller enable, on a community FW800 MDD base | in the driver log banner | `afcae96313334fa9bcd2abe9b2d284d0` |
+| `FileExchangeFix_1.0.bin` | extension `File Exchange Fix`, for FAT32 disks in any Mac, no ROM | **1.0** (Get Info / ASP) | `455b818b56863cfe9cd2f5d36b8efe58` |
 
 The driver writes `EHCIUIM_init.log` on the boot volume: two lines identifying the build (`=== EHCIUIM BUILD h97rel ===`, or `b16rel` on the B&W, or `fw1rel` on the FW800 MDD) and the logging mode. That is the whole log in a release build; if you file a bug report, include those lines and a description, and a diagnostic build can be provided.
 
